@@ -30,7 +30,7 @@
       </div>
 
       <div id="hero" class="card hero hidden">
-        <div class="label">Prognose Jahresabrechnung <span id="period-range" class="muted"></span></div>
+        <div class="label"><span id="period-title">Prognose Jahresabrechnung</span> <span id="period-range" class="muted"></span></div>
         <div class="hero-row">
           <span id="balance-icon" class="status-icon" aria-hidden="true"></span>
           <span id="balance" class="hero-number"></span>
@@ -44,6 +44,22 @@
           <div><dt>Empfohlener Abschlag</dt><dd id="p-rec"></dd></div>
         </dl>
         <p id="break-even" class="small"></p>
+      </div>
+
+      <div id="closing-card" class="card hidden">
+        <div class="label"><span id="c-title">Schlussrechnung</span> <span id="c-range" class="muted"></span></div>
+        <div class="hero-row">
+          <span id="c-icon" class="status-icon" aria-hidden="true"></span>
+          <span id="c-balance" class="num-lg"></span>
+        </div>
+        <div id="c-label" class="status-label"></div>
+        <dl class="facts">
+          <div><dt>Verbrauch</dt><dd id="c-kwh"></dd></div>
+          <div><dt>Kosten</dt><dd id="c-eur"></dd></div>
+          <div><dt>Gezahlte Abschläge</dt><dd id="c-inst"></dd></div>
+          <div><dt>Zählerstand Ende</dt><dd id="c-end"></dd></div>
+        </dl>
+        <p id="c-hint" class="muted small"></p>
       </div>
 
       <div id="tiles" class="tiles hidden">

@@ -50,6 +50,7 @@ class Period:
     start: date
     end: date  # inklusive
     start_value: float
+    note: str = ""
 
 
 @dataclass
@@ -208,8 +209,8 @@ def summarize(
     installments: list[Installment],
     now: datetime,
 ) -> dict:
-    tz = now.tzinfo
     rs = real_readings(readings)
+    tz = now.tzinfo
     out: dict = {"now": now.isoformat(), "readings_count": len(rs)}
     if not rs:
         return out
@@ -277,62 +278,98 @@ def summarize(
     if t_now:
         out["year"]["eur"] = rate * 365 * t_now.price_kwh + t_now.base_year
 
-    # Abrechnungszeitraum
-    period = next((p for p in sorted(periods, key=lambda p: p.start, reverse=True)
-                   if p.start <= today), None)
-    if period and tariffs:
-        p_end = day_start(period.end + timedelta(days=1), tz)
-        remaining = max(0.0, days_between(last.ts, p_end))
-        consumed = last.value - period.start_value
-
-        def project(r):
-            kwh = consumed + r * remaining
-            return kwh, cost(tariffs, period.start, period.end, kwh)
-
-        kwh, eur = project(rate)
-        kwh_lo, eur_lo = project(rate_low)
-        kwh_hi, eur_hi = project(rate_high)
-
-        dues = due_dates(installments, period.start, period.end)
-        total_paid_planned = sum(a for _, a in dues)
-        paid_so_far = sum(a for d, a in dues if d <= today)
-        open_dues = [(d, a) for d, a in dues if d > today]
-
-        # Break-even: Tagesverbrauch, bei dem die Abschläge genau reichen
-        break_even = None
-        if remaining > 0 and total_paid_planned > 0:
-            lo, hi = 0.0, 200.0
-            for _ in range(60):
-                mid = (lo + hi) / 2
-                if project(mid)[1] > total_paid_planned:
-                    hi = mid
-                else:
-                    lo = mid
-            break_even = lo
-
-        recommended = None
-        if open_dues:
-            recommended = math.ceil((eur - paid_so_far) / len(open_dues))
-
-        out["period"] = {
-            "start": period.start.isoformat(), "end": period.end.isoformat(),
-            "start_value": period.start_value,
-            "days_total": (period.end - period.start).days + 1,
-            "days_remaining": remaining,
-            "kwh_so_far": consumed,
-            "kwh_projected": kwh, "kwh_low": kwh_lo, "kwh_high": kwh_hi,
-            "eur_projected": eur, "eur_low": eur_lo, "eur_high": eur_hi,
-            "installments_total": total_paid_planned,
-            "installments_paid": paid_so_far,
-            "installments_open": len(open_dues),
-            "installment_current": open_dues[0][1] if open_dues else None,
-            "balance": total_paid_planned - eur,  # + = Guthaben, − = Nachzahlung
-            "balance_low": total_paid_planned - eur_hi,
-            "balance_high": total_paid_planned - eur_lo,
-            "break_even_rate": break_even,
-            "recommended_installment": recommended,
-        }
+    # Abrechnungszeitraum: der laufende (heute liegt darin) …
+    if tariffs:
+        current = next((p for p in sorted(periods, key=lambda p: p.start, reverse=True)
+                        if p.start <= today <= p.end), None)
+        if current:
+            out["period"] = period_forecast(current, rs, tariffs, installments, now,
+                                            rate, rate_low, rate_high)
+        # … und ein kürzlich beendeter, dessen (Schluss-)Rechnung noch aussteht
+        ended = [p for p in periods
+                 if p.end < today and (today - p.end).days <= CLOSING_SHOW_DAYS]
+        if ended:
+            p = max(ended, key=lambda p: p.end)
+            out["closing"] = period_forecast(p, rs, tariffs, installments, now,
+                                             rate, rate_low, rate_high)
     return out
+
+
+CLOSING_SHOW_DAYS = 120  # so lange nach Zeitraumende wird die Abrechnung noch angezeigt
+
+
+def period_forecast(period: Period, rs: list[Reading], tariffs: list[Tariff],
+                    installments: list[Installment], now: datetime,
+                    rate: float, rate_low: float, rate_high: float) -> dict:
+    """Prognose für einen Abrechnungszeitraum: Verbrauch, Kosten, Abschläge, Saldo.
+
+    Liegt schon eine Ablesung nach dem Zeitraumende vor, wird der Endstand zwischen
+    den Ablesungen interpoliert (keine Hochrechnung mehr nötig)."""
+    tz = now.tzinfo
+    today = now.date()
+    last = rs[-1]
+    p_end = day_start(period.end + timedelta(days=1), tz)
+    end_value = value_at(rs, p_end)
+    end_measured = end_value is not None
+    if end_measured:
+        consumed, remaining = end_value - period.start_value, 0.0
+    else:
+        consumed = last.value - period.start_value
+        remaining = max(0.0, days_between(last.ts, p_end))
+
+    def project(r):
+        kwh = consumed + r * remaining
+        return kwh, cost(tariffs, period.start, period.end, kwh)
+
+    kwh, eur = project(rate)
+    kwh_lo, eur_lo = project(rate_low)
+    kwh_hi, eur_hi = project(rate_high)
+
+    dues = due_dates(installments, period.start, period.end)
+    total_paid_planned = sum(a for _, a in dues)
+    paid_so_far = sum(a for d, a in dues if d <= today)
+    open_dues = [(d, a) for d, a in dues if d > today]
+
+    # Break-even: Tagesverbrauch, bei dem die Abschläge genau reichen
+    break_even = None
+    # Reichen die Abschläge selbst ohne weiteren Verbrauch nicht, ist eine Nachzahlung sicher.
+    shortfall_certain = total_paid_planned > 0 and project(0.0)[1] > total_paid_planned
+    if remaining > 0 and total_paid_planned > 0 and not shortfall_certain:
+        lo, hi = 0.0, 200.0
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if project(mid)[1] > total_paid_planned:
+                hi = mid
+            else:
+                lo = mid
+        break_even = lo
+
+    recommended = None
+    if open_dues:
+        recommended = math.ceil((eur - paid_so_far) / len(open_dues))
+
+    return {
+        "start": period.start.isoformat(), "end": period.end.isoformat(),
+        "start_value": period.start_value, "note": period.note,
+        "days_total": (period.end - period.start).days + 1,
+        "days_remaining": remaining,
+        "ended": period.end < today,
+        "end_value": end_value if end_measured else period.start_value + kwh,
+        "end_measured": end_measured,
+        "kwh_so_far": consumed if end_measured else last.value - period.start_value,
+        "kwh_projected": kwh, "kwh_low": kwh_lo, "kwh_high": kwh_hi,
+        "eur_projected": eur, "eur_low": eur_lo, "eur_high": eur_hi,
+        "installments_total": total_paid_planned,
+        "installments_paid": paid_so_far,
+        "installments_open": len(open_dues),
+        "installment_current": open_dues[0][1] if open_dues else None,
+        "balance": total_paid_planned - eur,  # + = Guthaben, − = Nachzahlung
+        "balance_low": total_paid_planned - eur_hi,
+        "balance_high": total_paid_planned - eur_lo,
+        "break_even_rate": break_even,
+        "shortfall_certain": shortfall_certain,
+        "recommended_installment": recommended,
+    }
 
 
 # ---------------------------------------------------------------- Messwerte aus Home Assistant

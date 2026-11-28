@@ -104,7 +104,7 @@ def load_tariffs() -> list[calc.Tariff]:
 
 def load_periods() -> list[calc.Period]:
     return [calc.Period(start=date.fromisoformat(r["start"]), end=date.fromisoformat(r["end"]),
-                        start_value=r["start_value"])
+                        start_value=r["start_value"], note=r["note"] or "")
             for r in db.rows("SELECT * FROM periods")]
 
 

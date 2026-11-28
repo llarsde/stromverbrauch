@@ -109,3 +109,62 @@ def test_grundlast():
     assert b["kwh_day"] == pytest.approx(3.576)
     assert b["share"] == pytest.approx(37.25)
     assert b["eur_year"] == pytest.approx(3.576 * 365 * 0.3887)
+
+
+# ---------------------------------------------------------------- Schlussrechnung (Anbieterwechsel)
+
+FINAL = calc.Period(start=date(2026, 10, 9), end=date(2026, 12, 31), start_value=7229,
+                    note="Stadtwerke Duisburg")
+OCTOPUS = calc.Tariff(valid_from=date(2027, 1, 1), energy_ct=34.39 / 1.19 - 2.05, tax_ct=2.05,
+                      base_eur_year=18.33 * 12 / 1.19)
+INST_SWITCH = INST + [calc.Installment(valid_from=date(2027, 1, 15), amount=110.04, due_day=15)]
+
+
+def test_schlussrechnung_vor_zeitraumende():
+    s = calc.summarize(READINGS, [TARIFF, OCTOPUS], [FINAL], INST_SWITCH, dt(2026, 11, 15, 12, 0))
+    p = s["period"]
+    assert "closing" not in s
+    assert p["note"] == "Stadtwerke Duisburg" and not p["ended"] and not p["end_measured"]
+    # Abschläge 8.11. und 8.12. – der Octopus-Abschlag ab 15.01. gehört nicht dazu
+    assert p["installments_total"] == 250
+    # 689 kWh + 163/17 kWh/Tag × 46,5 Tage ≈ 1.135 kWh → ≈ 480 € (alte Preise, Grundpreis 84 Tage)
+    assert p["kwh_projected"] == pytest.approx(689 + 163 / 17 * 46.5, abs=0.5)
+    assert p["eur_projected"] == pytest.approx(p["kwh_projected"] * 0.3887 + 170.18 * 84 / 365, abs=0.05)
+    assert p["balance"] == pytest.approx(-230, abs=2)
+
+
+def test_schlussrechnung_nach_zeitraumende_mit_ablesung():
+    rs = READINGS + [calc.Reading(dt(2026, 12, 31, 12, 0), 8650),
+                     calc.Reading(dt(2027, 1, 2, 12, 0), 8670)]
+    new = calc.Period(start=date(2027, 1, 1), end=date(2027, 12, 31), start_value=8655)
+    s = calc.summarize(rs, [TARIFF, OCTOPUS], [FINAL, new], INST_SWITCH, dt(2027, 1, 20, 12, 0))
+    c = s["closing"]
+    assert c["ended"] and c["end_measured"]
+    assert c["end_value"] == pytest.approx(8655)  # zwischen 31.12. und 02.01. interpoliert
+    assert c["kwh_projected"] == pytest.approx(1426) and c["kwh_low"] == c["kwh_high"]
+    assert c["installments_total"] == 250 and c["installments_open"] == 0
+    assert c["recommended_installment"] is None and c["break_even_rate"] is None
+    # Der neue Zeitraum ist der laufende, mit Octopus-Preisen und -Abschlägen
+    p = s["period"]
+    assert p["start"] == "2027-01-01" and p["installment_current"] == 110.04
+    assert p["eur_projected"] == pytest.approx(p["kwh_projected"] * 0.3439 + 219.96, abs=0.05)
+
+
+def test_beendeter_zeitraum_ohne_folgezeitraum():
+    # Nach dem 31.12. noch kein neuer Zeitraum angelegt: keine falsche „laufende“ Prognose
+    s = calc.summarize(READINGS, [TARIFF], [FINAL], INST, dt(2027, 1, 5, 12, 0))
+    assert "period" not in s
+    # Endstand noch nicht abgelesen: ab der letzten Ablesung (15.11.) hochgerechnet
+    assert s["closing"]["end_measured"] is False and s["closing"]["days_remaining"] == pytest.approx(46.5)
+
+
+def test_alte_abrechnung_wird_nicht_mehr_angezeigt():
+    s = calc.summarize(READINGS, [TARIFF], [FINAL], INST, dt(2027, 6, 1, 12, 0))
+    assert "closing" not in s
+
+
+def test_nachzahlung_sicher():
+    s = calc.summarize(READINGS, [TARIFF], [FINAL], INST, dt(2026, 11, 15, 12, 0))
+    p = s["period"]
+    # 689 kWh × 0,3887 € + Grundpreis > 250 € Abschläge → kein sinnvoller Break-even
+    assert p["shortfall_certain"] and p["break_even_rate"] is None

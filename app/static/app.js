@@ -75,6 +75,7 @@ async function loadHome() {
     $("#balance-label").textContent = b >= 0 ? "voraussichtliches Guthaben" : "voraussichtliche Nachzahlung";
     const fmt = (v) => (v >= 0 ? `+${eur(v)}` : `−${eur(-v)}`);
     $("#balance-range").textContent = `Spanne ${fmt(p.balance_low)} bis ${fmt(p.balance_high)} je nach Trend (14 bzw. 90 Tage)`;
+    $("#period-title").textContent = `Prognose ${p.days_total < 360 ? "Schlussrechnung" : "Jahresabrechnung"}${p.note ? ` ${p.note}` : ""}`;
     $("#period-range").textContent = `${dateShort(p.start)}–${date(p.end)}`;
     $("#p-kwh").textContent = kwh(p.kwh_projected);
     $("#p-eur").textContent = eur(p.eur_projected);
@@ -83,7 +84,9 @@ async function loadHome() {
     $("#p-rec").textContent = p.recommended_installment != null ? `${eur(p.recommended_installment)}/Mon.` : "–";
     $("#break-even").textContent = p.break_even_rate != null
       ? `Ohne Nachzahlung bleibst du, wenn du ab jetzt im Schnitt höchstens ${kwh(p.break_even_rate, 1)} pro Tag verbrauchst.`
-      : "";
+      : p.shortfall_certain
+        ? "Eine Nachzahlung ist sicher: Die Abschläge reichen schon für den bisherigen Verbrauch nicht."
+        : "";
   }
 
   // Kacheln
@@ -106,9 +109,37 @@ async function loadHome() {
   $("#t-year").textContent = kwh(s.year.kwh);
   $("#t-year-sub").textContent = `beim aktuellen Verbrauch${s.year.eur != null ? ` · ${eur(s.year.eur)}` : ""}`;
 
+  renderClosing(s.closing);
   renderBaseload(s);
   renderConsumers(s);
   drawChart(s.intervals, p ? p.break_even_rate : null);
+}
+
+// Abrechnung eines beendeten Zeitraums (z. B. Schlussrechnung nach Anbieterwechsel),
+// wird bis 120 Tage nach Zeitraumende angezeigt.
+function renderClosing(c) {
+  $("#closing-card").classList.toggle("hidden", !c);
+  if (!c) return;
+  const b = c.balance;
+  const status = b >= 0 ? "good" : b > -100 ? "serious" : "critical";
+  const card = $("#closing-card");
+  card.classList.remove("status-good", "status-serious", "status-critical");
+  card.classList.add(`status-${status}`);
+  $("#c-title").textContent = `${c.days_total < 360 ? "Schlussrechnung" : "Abrechnung"}${c.note ? ` ${c.note}` : ""}`;
+  $("#c-range").textContent = `${dateShort(c.start)}–${date(c.end)}`;
+  $("#c-icon").innerHTML = ICONS[status];
+  $("#c-balance").textContent = eur(Math.abs(b));
+  $("#c-label").textContent = b >= 0
+    ? (c.end_measured ? "Guthaben" : "voraussichtliches Guthaben")
+    : (c.end_measured ? "Nachzahlung" : "voraussichtliche Nachzahlung");
+  $("#c-kwh").textContent = kwh(c.kwh_projected);
+  $("#c-eur").textContent = eur(c.eur_projected, 2);
+  $("#c-inst").textContent = eur(c.installments_total, 2);
+  $("#c-end").textContent = `${nf(0).format(c.end_value)} kWh${c.end_measured ? "" : " (geschätzt)"}`;
+  const fmt = (v) => (v >= 0 ? `+${eur(v)}` : `−${eur(-v)}`);
+  $("#c-hint").textContent = c.end_measured
+    ? `Endstand aus deinen Ablesungen interpoliert. Anfangsstand ${nf(0).format(c.start_value)} kWh laut Versorger.`
+    : `Noch keine Ablesung nach dem ${date(c.end)} – Endstand hochgerechnet (Spanne ${fmt(c.balance_low)} bis ${fmt(c.balance_high)}). Lies möglichst am Stichtag ab.`;
 }
 
 function renderBaseload(s) {

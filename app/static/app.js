@@ -6,6 +6,9 @@ const kwh = (v, d = 0) => `${nf(d).format(v)} kWh`;
 const eur = (v, d = 0) => `${nf(d).format(v)} €`;
 const date = (iso) => new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
 const dateShort = (iso) => new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+// Zeitraum: Jahr nur am Ende, wenn beide Daten im selben Jahr liegen, sonst an beiden.
+const range = (a, b) => new Date(a).getFullYear() === new Date(b).getFullYear()
+  ? `${dateShort(a)}–${date(b)}` : `${date(a)}–${date(b)}`;
 const dateTime = (iso) => new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
 const parseNum = (s) => Number(String(s).trim().replace(/\./g, "").replace(",", "."));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -76,7 +79,7 @@ async function loadHome() {
     const fmt = (v) => (v >= 0 ? `+${eur(v)}` : `−${eur(-v)}`);
     $("#balance-range").textContent = `Spanne ${fmt(p.balance_low)} bis ${fmt(p.balance_high)} je nach Trend (14 bzw. 90 Tage)`;
     $("#period-title").textContent = `Prognose ${p.days_total < 360 ? "Schlussrechnung" : "Jahresabrechnung"}${p.note ? ` ${p.note}` : ""}`;
-    $("#period-range").textContent = `${dateShort(p.start)}–${date(p.end)}`;
+    $("#period-range").textContent = range(p.start, p.end);
     $("#p-kwh").textContent = kwh(p.kwh_projected);
     $("#p-eur").textContent = eur(p.eur_projected);
     $("#p-inst").textContent = eur(p.installments_total);
@@ -116,30 +119,60 @@ async function loadHome() {
 }
 
 // Abrechnung eines beendeten Zeitraums (z. B. Schlussrechnung nach Anbieterwechsel),
-// wird bis 120 Tage nach Zeitraumende angezeigt.
+// wird bis 120 Tage nach Zeitraumende angezeigt. Ist die Rechnung des Versorgers
+// eingetragen, zeigt die Karte sie; sonst eine Nachberechnung aus den Ablesungen.
 function renderClosing(c) {
   $("#closing-card").classList.toggle("hidden", !c);
   if (!c) return;
-  const b = c.balance;
+  const bill = c.bill;
+  const b = bill ? bill.balance : c.balance;
   const status = b >= 0 ? "good" : b > -100 ? "serious" : "critical";
   const card = $("#closing-card");
   card.classList.remove("status-good", "status-serious", "status-critical");
   card.classList.add(`status-${status}`);
-  $("#c-title").textContent = `${c.days_total < 360 ? "Schlussrechnung" : "Abrechnung"}${c.note ? ` ${c.note}` : ""}`;
-  $("#c-range").textContent = `${dateShort(c.start)}–${date(c.end)}`;
+  // Notiz wie „Jahresrechnung vom 26.10.2026“ ersetzt den Standardtitel, statt ihn zu doppeln
+  const kind = c.days_total < 360 ? "Schlussrechnung" : "Jahresabrechnung";
+  $("#c-title").textContent = /rechnung/i.test(c.note || "") ? c.note : `${kind}${c.note ? ` ${c.note}` : ""}`;
+  $("#c-range").textContent = range(c.start, c.end);
   $("#c-icon").innerHTML = ICONS[status];
-  $("#c-balance").textContent = eur(Math.abs(b));
-  $("#c-label").textContent = b >= 0
-    ? (c.end_measured ? "Guthaben" : "voraussichtliches Guthaben")
-    : (c.end_measured ? "Nachzahlung" : "voraussichtliche Nachzahlung");
+  $("#c-balance").textContent = eur(Math.abs(b), bill ? 2 : 0);
+  const fmt = (v) => (v >= 0 ? `+${eur(v)}` : `−${eur(-v)}`);
+
+  if (bill) {
+    $("#c-label").textContent = `${b >= 0 ? "Guthaben" : "Nachzahlung"} laut Rechnung`;
+    $("#c-kwh").textContent = bill.kwh != null ? kwh(bill.kwh) : "–";
+    $("#c-eur-label").textContent = "Rechnungsbetrag";
+    $("#c-eur").textContent = eur(bill.eur, 2);
+    $("#c-inst").textContent = eur(bill.paid, 2);
+    $("#c-end").textContent = bill.end_value != null
+      ? `${nf(0).format(bill.end_value)} kWh${bill.end_estimated ? " (geschätzt)" : ""}` : "–";
+    let hint = "";
+    if (bill.carry_kwh != null) {
+      const low = bill.carry_kwh > 0;
+      const amount = bill.carry_eur != null ? ` (≈ ${eur(Math.abs(bill.carry_eur))})` : "";
+      const next = bill.next_period ? `der nächsten Rechnung (${range(bill.next_period.start, bill.next_period.end)})` : "der nächsten Rechnung";
+      hint = `Laut deinen Ablesungen lag der Zählerstand am ${date(c.end)} bei ≈ ${nf(0).format(c.end_value)} kWh. `
+        + `Der Versorger hat damit ≈ ${kwh(Math.abs(bill.carry_kwh))} zu ${low ? "wenig" : "viel"} abgerechnet. `
+        + `Diese ${low ? "werden in" : "werden dir in"} ${next} ${low ? "nachberechnet" : "gutgeschrieben"}${amount}`
+        + (bill.carry_included ? " – in der Prognose oben ist das schon enthalten." : ".");
+    } else if (bill.end_estimated && !c.end_measured) {
+      hint = `Der Endstand wurde vom Versorger geschätzt. Mit einer Ablesung nach dem ${date(c.end)} kann die App prüfen, ob die Schätzung passt.`;
+    }
+    $("#c-hint").textContent = hint;
+    return;
+  }
+
+  const calcd = c.end_measured ? "rechnerisch" : "voraussichtlich";
+  $("#c-label").textContent = `${b >= 0 ? "Guthaben" : "Nachzahlung"} (${calcd})`;
   $("#c-kwh").textContent = kwh(c.kwh_projected);
+  $("#c-eur-label").textContent = "Kosten";
   $("#c-eur").textContent = eur(c.eur_projected, 2);
   $("#c-inst").textContent = eur(c.installments_total, 2);
-  $("#c-end").textContent = `${nf(0).format(c.end_value)} kWh${c.end_measured ? "" : " (geschätzt)"}`;
-  const fmt = (v) => (v >= 0 ? `+${eur(v)}` : `−${eur(-v)}`);
-  $("#c-hint").textContent = c.end_measured
-    ? `Endstand aus deinen Ablesungen interpoliert. Anfangsstand ${nf(0).format(c.start_value)} kWh laut Versorger.`
-    : `Noch keine Ablesung nach dem ${date(c.end)} – Endstand hochgerechnet (Spanne ${fmt(c.balance_low)} bis ${fmt(c.balance_high)}). Lies möglichst am Stichtag ab.`;
+  $("#c-end").textContent = `${nf(0).format(c.end_value)} kWh${c.end_measured ? " (interpoliert)" : " (geschätzt)"}`;
+  $("#c-hint").textContent = (c.end_measured
+    ? `Aus deinen Ablesungen berechnet, nicht die Rechnung des Versorgers (Anfangsstand ${nf(0).format(c.start_value)} kWh laut Versorger).`
+    : `Noch keine Ablesung nach dem ${date(c.end)} – Endstand hochgerechnet (Spanne ${fmt(c.balance_low)} bis ${fmt(c.balance_high)}). Lies möglichst am Stichtag ab.`)
+    + " Liegt die Rechnung vor, trage sie unter Einstellungen → Abrechnungszeitraum ein.";
 }
 
 function renderBaseload(s) {
@@ -254,7 +287,7 @@ function drawChart(intervals, refRate) {
   el.onpointerleave = () => { tip.classList.add("hidden"); el.querySelectorAll(".bar").forEach((b) => b.classList.remove("active")); };
 
   $("#chart-table").innerHTML = `<table><tr><th>Zeitraum</th><th>Tage</th><th>kWh</th><th>kWh/Tag</th></tr>${
-    [...intervals].reverse().map((d) => `<tr><td>${dateShort(d.from)}–${dateShort(d.to)}</td><td>${nf(1).format(d.days)}</td><td>${nf(0).format(d.kwh)}</td><td>${nf(1).format(d.rate)}</td></tr>`).join("")
+    [...intervals].reverse().map((d) => `<tr><td>${new Date(d.from).getFullYear() === new Date(d.to).getFullYear() ? `${dateShort(d.from)}–${dateShort(d.to)}` : range(d.from, d.to)}</td><td>${nf(1).format(d.days)}</td><td>${nf(0).format(d.kwh)}</td><td>${nf(1).format(d.rate)}</td></tr>`).join("")
   }</table>`;
 }
 
@@ -366,8 +399,22 @@ async function loadSettings() {
     return `<div class="main">${nf(2).format(brutto)} ct/kWh · ${eur(base, 2)}/Jahr</div>
       <div class="sub">brutto · ab ${date(t.valid_from)}${t.name ? ` · ${esc(t.name)}` : ""}</div>`;
   }, "tariffs");
-  list("#list-periods", c.periods, (p) =>
-    `<div class="main">${date(p.start)} – ${date(p.end)}</div><div class="sub">Anfangsstand ${nf(0).format(p.start_value)} kWh${p.note ? ` · ${esc(p.note)}` : ""}</div>`, "periods");
+  const today = new Date().toISOString().slice(0, 10);
+  const num = (v) => (v == null ? "" : nf(2).format(v));
+  list("#list-periods", c.periods, (p) => {
+    const billText = p.bill_eur != null
+      ? `<div class="sub">Rechnung ${eur(p.bill_eur, 2)}${p.bill_end_value != null ? ` · Endstand ${nf(0).format(p.bill_end_value)} kWh${p.bill_end_estimated ? " (geschätzt)" : ""}` : ""}</div>` : "";
+    // Rechnung nur für Zeiträume, die schon begonnen haben
+    const form = p.start <= today ? `<details><summary>${p.bill_eur != null ? "Rechnung ändern" : "Rechnung eintragen"}</summary>
+      <form class="grid f-bill" data-id="${p.id}">
+        <label>Rechnungsbetrag brutto (€)<input name="bill_eur" type="text" inputmode="decimal" value="${num(p.bill_eur)}"></label>
+        <label>Endstand laut Rechnung (kWh)<input name="bill_end_value" type="text" inputmode="decimal" value="${p.bill_end_value == null ? "" : p.bill_end_value.toLocaleString("de-DE", { maximumFractionDigits: 2 })}"></label>
+        <label class="inline"><input name="bill_end_estimated" type="checkbox"${p.bill_end_estimated ? " checked" : ""}> Endstand vom Versorger geschätzt</label>
+        <label>Angerechnete Abschläge (€, leer = aus Abschlägen berechnen)<input name="bill_paid_eur" type="text" inputmode="decimal" value="${num(p.bill_paid_eur)}"></label>
+        <button class="primary">Speichern</button>
+      </form></details>` : "";
+    return `<div class="main">${date(p.start)} – ${date(p.end)}</div><div class="sub">Anfangsstand ${nf(0).format(p.start_value)} kWh${p.note ? ` · ${esc(p.note)}` : ""}</div>${billText}${form}`;
+  }, "periods");
   list("#list-installments", c.installments, (i) =>
     `<div class="main">${eur(i.amount, 2)} / Monat</div><div class="sub">ab ${date(i.valid_from)} · fällig am ${i.due_day}.</div>`, "installments");
   const { body: h } = await api("health");
@@ -453,6 +500,22 @@ $("#f-import").addEventListener("submit", async (ev) => {
     const n = body.imported;
     toast(`Importiert: ${n.readings} Ablesungen, ${n.tariffs} Tarife, ${n.periods} Zeiträume, ${n.installments} Abschläge`);
     ev.target.reset();
+    loadSettings();
+  } catch (e) { toast(e.message); }
+});
+
+// Rechnung zu einem Abrechnungszeitraum (leerer Betrag entfernt sie)
+document.addEventListener("submit", async (ev) => {
+  const f = ev.target.closest(".f-bill");
+  if (!f) return;
+  ev.preventDefault();
+  const fd = new FormData(f);
+  const val = (k) => (String(fd.get(k) || "").trim() === "" ? null : parseNum(fd.get(k)));
+  const data = { bill_eur: val("bill_eur"), bill_end_value: val("bill_end_value"),
+    bill_end_estimated: fd.get("bill_end_estimated") === "on", bill_paid_eur: val("bill_paid_eur") };
+  try {
+    await api(`periods/${f.dataset.id}/bill`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    toast(data.bill_eur == null ? "Rechnung entfernt" : "Rechnung gespeichert");
     loadSettings();
   } catch (e) { toast(e.message); }
 });

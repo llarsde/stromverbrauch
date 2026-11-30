@@ -168,3 +168,41 @@ def test_nachzahlung_sicher():
     p = s["period"]
     # 689 kWh × 0,3887 € + Grundpreis > 250 € Abschläge → kein sinnvoller Break-even
     assert p["shortfall_certain"] and p["break_even_rate"] is None
+
+
+# ---------------------------------------------------------------- Rechnung des Versorgers
+
+YEAR_2526 = calc.Period(start=date(2025, 10, 9), end=date(2026, 10, 8), start_value=4637,
+                        bill_end_value=7229, bill_end_estimated=True, bill_eur=1177.70)
+INST_2526 = [calc.Installment(valid_from=date(2025, 10, 1), amount=101, due_day=8)] + INST
+READINGS_2526 = READINGS
+
+
+def test_rechnung_ersetzt_nachberechnung():
+    s = calc.summarize(READINGS_2526, [TARIFF], [YEAR_2526, FINAL], INST_2526, dt(2026, 11, 30, 13, 0))
+    c = s["closing"]
+    b = c["bill"]
+    # Tatsächliche Rechnung: 12 × 101 € − 1.177,70 € = 34,30 € Guthaben
+    assert b["paid"] == 1212 and b["balance"] == pytest.approx(34.30)
+    assert b["kwh"] == 2592 and b["end_estimated"]
+    # Ablesungen: Endstand ≈ 7.589 → Versorger hat ≈ 360 kWh zu wenig angesetzt,
+    # die in der Schlussrechnung (Anfangsstand 7.229) nachberechnet werden
+    assert c["end_measured"]
+    assert b["carry_kwh"] == pytest.approx(c["end_value"] - 7229)
+    assert 340 < b["carry_kwh"] < 380
+    assert b["carry_eur"] == pytest.approx(b["carry_kwh"] * 0.3887, abs=0.05)
+    assert b["carry_included"] and b["next_period"]["start"] == "2026-10-09"
+
+
+def test_ohne_rechnung_keine_rechnungsdaten():
+    p = calc.Period(start=date(2025, 10, 9), end=date(2026, 10, 8), start_value=4637)
+    s = calc.summarize(READINGS_2526, [TARIFF], [p], INST_2526, dt(2026, 11, 30, 13, 0))
+    assert "bill" not in s["closing"]
+
+
+def test_kleine_abweichung_wird_nicht_erwaehnt():
+    import dataclasses
+    s0 = calc.summarize(READINGS_2526, [TARIFF], [YEAR_2526], INST_2526, dt(2026, 11, 30, 13, 0))
+    exact = dataclasses.replace(YEAR_2526, bill_end_value=s0["closing"]["end_value"] - 5)
+    s = calc.summarize(READINGS_2526, [TARIFF], [exact], INST_2526, dt(2026, 11, 30, 13, 0))
+    assert s["closing"]["bill"]["carry_kwh"] is None

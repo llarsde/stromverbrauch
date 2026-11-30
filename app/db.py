@@ -39,7 +39,11 @@ CREATE TABLE IF NOT EXISTS periods (
     start       TEXT NOT NULL,             -- erster Tag des Abrechnungszeitraums
     end         TEXT NOT NULL,             -- letzter Tag (inklusive)
     start_value REAL NOT NULL,             -- vom Versorger angesetzter Anfangsstand
-    note        TEXT
+    note        TEXT,
+    bill_end_value     REAL,               -- Endstand laut Rechnung (kWh)
+    bill_end_estimated INTEGER NOT NULL DEFAULT 0, -- 1 = Endstand vom Versorger geschätzt
+    bill_eur           REAL,               -- Rechnungsbetrag brutto
+    bill_paid_eur      REAL                -- in der Rechnung angerechnete Abschläge
 );
 
 CREATE TABLE IF NOT EXISTS ha_entities (
@@ -72,6 +76,14 @@ CREATE TABLE IF NOT EXISTS installments (
 """
 
 
+PERIOD_BILL_COLUMNS = [
+    ("bill_end_value", "REAL"),
+    ("bill_end_estimated", "INTEGER NOT NULL DEFAULT 0"),
+    ("bill_eur", "REAL"),
+    ("bill_paid_eur", "REAL"),
+]
+
+
 def init() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     PHOTO_DIR.mkdir(parents=True, exist_ok=True)
@@ -83,6 +95,10 @@ def init() -> None:
             con.execute("ALTER TABLE readings ADD COLUMN power_w REAL")
         if "baseload" not in cols:
             con.execute("ALTER TABLE readings ADD COLUMN baseload INTEGER NOT NULL DEFAULT 0")
+        pcols = {r[1] for r in con.execute("PRAGMA table_info(periods)")}
+        for col, typ in PERIOD_BILL_COLUMNS:
+            if col not in pcols:
+                con.execute(f"ALTER TABLE periods ADD COLUMN {col} {typ}")
 
 
 @contextmanager
@@ -111,7 +127,8 @@ def execute(sql: str, params: tuple = ()) -> int:
 TABLES = {
     "readings": ["ts", "value", "kind", "note", "photo", "power_w", "baseload"],
     "tariffs": ["valid_from", "name", "energy_ct", "tax_ct", "base_eur_year", "vat_pct"],
-    "periods": ["start", "end", "start_value", "note"],
+    "periods": ["start", "end", "start_value", "note",
+                "bill_end_value", "bill_end_estimated", "bill_eur", "bill_paid_eur"],
     "installments": ["valid_from", "amount", "due_day"],
     "ha_entities": ["role", "name", "entity_id", "power_entity_id"],
 }

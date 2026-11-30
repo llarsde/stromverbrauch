@@ -104,7 +104,10 @@ def load_tariffs() -> list[calc.Tariff]:
 
 def load_periods() -> list[calc.Period]:
     return [calc.Period(start=date.fromisoformat(r["start"]), end=date.fromisoformat(r["end"]),
-                        start_value=r["start_value"], note=r["note"] or "")
+                        start_value=r["start_value"], note=r["note"] or "",
+                        bill_end_value=r.get("bill_end_value"),
+                        bill_end_estimated=bool(r.get("bill_end_estimated")),
+                        bill_eur=r.get("bill_eur"), bill_paid_eur=r.get("bill_paid_eur"))
             for r in db.rows("SELECT * FROM periods")]
 
 
@@ -235,6 +238,14 @@ class PeriodIn(BaseModel):
     note: Optional[str] = None
 
 
+class BillIn(BaseModel):
+    """Rechnung zu einem Abrechnungszeitraum; bill_eur = None entfernt die Rechnung."""
+    bill_eur: Optional[float] = Field(default=None, ge=0)
+    bill_end_value: Optional[float] = Field(default=None, ge=0)
+    bill_end_estimated: bool = False
+    bill_paid_eur: Optional[float] = Field(default=None, ge=0)
+
+
 class InstallmentIn(BaseModel):
     valid_from: date
     amount: float = Field(ge=0)
@@ -265,6 +276,22 @@ def add_period(p: PeriodIn):
     if p.end <= p.start:
         raise HTTPException(400, "Ende muss nach dem Beginn liegen")
     return _store("periods", p)
+
+
+@app.put("/api/periods/{row_id}/bill")
+def set_bill(row_id: int, b: BillIn):
+    rows = db.rows("SELECT start_value FROM periods WHERE id = ?", (row_id,))
+    if not rows:
+        raise HTTPException(404, "Zeitraum nicht gefunden")
+    if b.bill_end_value is not None and b.bill_end_value < rows[0]["start_value"]:
+        raise HTTPException(400, "Endstand liegt unter dem Anfangsstand")
+    if b.bill_eur is None:
+        b = BillIn()
+    db.execute("UPDATE periods SET bill_eur = ?, bill_end_value = ?, bill_end_estimated = ?, "
+               "bill_paid_eur = ? WHERE id = ?",
+               (b.bill_eur, b.bill_end_value, int(b.bill_end_estimated), b.bill_paid_eur, row_id))
+    publish_now()
+    return {"ok": True}
 
 
 @app.post("/api/installments")

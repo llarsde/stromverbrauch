@@ -51,6 +51,11 @@ class Period:
     end: date  # inklusive
     start_value: float
     note: str = ""
+    # Rechnung des Versorgers (optional, sobald sie vorliegt)
+    bill_end_value: Optional[float] = None    # Endstand laut Rechnung
+    bill_end_estimated: bool = False          # Endstand vom Versorger geschätzt
+    bill_eur: Optional[float] = None          # Rechnungsbetrag brutto
+    bill_paid_eur: Optional[float] = None     # angerechnete Abschläge (sonst aus den Abschlägen berechnet)
 
 
 @dataclass
@@ -292,6 +297,9 @@ def summarize(
             p = max(ended, key=lambda p: p.end)
             out["closing"] = period_forecast(p, rs, tariffs, installments, now,
                                              rate, rate_low, rate_high)
+            bill = bill_summary(p, out["closing"], tariffs, periods)
+            if bill:
+                out["closing"]["bill"] = bill
     return out
 
 
@@ -370,6 +378,44 @@ def period_forecast(period: Period, rs: list[Reading], tariffs: list[Tariff],
         "shortfall_certain": shortfall_certain,
         "recommended_installment": recommended,
     }
+
+
+CARRY_MIN_KWH = 20  # kleinere Abweichungen zwischen Rechnung und Ablesungen werden nicht erwähnt
+
+
+def bill_summary(period: Period, forecast: dict, tariffs: list[Tariff],
+                 periods: list[Period]) -> Optional[dict]:
+    """Die tatsächliche Rechnung eines beendeten Zeitraums, verglichen mit den Ablesungen.
+
+    Weicht der (oft geschätzte) Endstand der Rechnung vom aus den Ablesungen interpolierten
+    Stand ab, wird die Differenz in der nächsten Rechnung verrechnet (`carry_*`)."""
+    if period.bill_eur is None:
+        return None
+    paid = period.bill_paid_eur if period.bill_paid_eur is not None else forecast["installments_total"]
+    out = {
+        "eur": period.bill_eur,
+        "paid": paid,
+        "balance": paid - period.bill_eur,  # + = Guthaben, − = Nachzahlung
+        "end_value": period.bill_end_value,
+        "end_estimated": period.bill_end_estimated,
+        "kwh": (period.bill_end_value - period.start_value) if period.bill_end_value is not None else None,
+        "carry_kwh": None, "carry_eur": None, "carry_included": False, "next_period": None,
+    }
+    if period.bill_end_value is None or not forecast["end_measured"]:
+        return out
+    carry = forecast["end_value"] - period.bill_end_value  # + = Versorger hat zu wenig angesetzt
+    if abs(carry) < CARRY_MIN_KWH:
+        return out
+    next_day = period.end + timedelta(days=1)
+    t = tariff_at(tariffs, next_day)
+    nxt = next((p for p in periods if p.start == next_day), None)
+    out.update(
+        carry_kwh=carry,
+        carry_eur=carry * t.price_kwh if t else None,
+        carry_included=bool(nxt and abs(nxt.start_value - period.bill_end_value) < 0.5),
+        next_period={"start": nxt.start.isoformat(), "end": nxt.end.isoformat()} if nxt else None,
+    )
+    return out
 
 
 # ---------------------------------------------------------------- Messwerte aus Home Assistant

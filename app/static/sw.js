@@ -1,5 +1,5 @@
 // Minimaler Service Worker: App-Hülle offline verfügbar, API immer live.
-const CACHE = "strom-v1";
+const CACHE = "strom-v2";
 const SHELL = ["./", "index.html", "style.css", "app.js", "icon.svg", "manifest.webmanifest"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))));
 self.addEventListener("activate", (e) => e.waitUntil(

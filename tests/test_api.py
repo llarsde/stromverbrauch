@@ -56,3 +56,18 @@ def test_ablauf(client):
     assert len(exp["readings"]) == 3
     client.delete(f"/api/readings/{rows[0]['id']}")
     assert len(client.get("/api/readings").json()) == 2
+
+
+def test_rechnung_eintragen(client):
+    client.post("/api/import", files={"file": ("d.json", json.dumps(SEED), "application/json")})
+    pid = client.get("/api/config").json()["periods"][0]["id"]
+    r = client.put(f"/api/periods/{pid}/bill", json={"bill_eur": 100, "bill_end_value": 7000})
+    assert r.status_code == 400  # Endstand unter Anfangsstand
+    r = client.put(f"/api/periods/{pid}/bill",
+                   json={"bill_eur": 1177.70, "bill_end_value": 8000, "bill_end_estimated": True})
+    assert r.status_code == 200
+    p = client.get("/api/config").json()["periods"][0]
+    assert p["bill_eur"] == 1177.70 and p["bill_end_estimated"] == 1
+    assert client.get("/api/export").json()["periods"][0]["bill_end_value"] == 8000
+    client.put(f"/api/periods/{pid}/bill", json={"bill_eur": None})
+    assert client.get("/api/config").json()["periods"][0]["bill_eur"] is None
